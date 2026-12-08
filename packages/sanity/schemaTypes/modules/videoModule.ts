@@ -2,6 +2,7 @@
 
 import { PlayIcon } from '@sanity/icons/Play';
 import { defineType } from 'sanity';
+import { ValidationMessagesInput } from '../components/ValidationMessagesInput';
 import { createColorField } from '../factories';
 import { applyRequired, requireWhen } from '../utils/validation';
 
@@ -32,15 +33,15 @@ interface LayoutRequirements {
 // - Bitrate: 25-50 Mbps
 // - Format: MP4
 const LAYOUT_REQUIREMENTS: Record<number, LayoutRequirements> = {
-  1: { minWidth: 3840, minHeight: 2160, label: 'single-video' },
-  2: { minWidth: 1880, minHeight: 1880, label: 'two-video' },
-  3: { minWidth: 1200, minHeight: 2000, label: 'three-video' },
+  1: { minWidth: 3840, minHeight: 2160, label: '1 video' },
+  2: { minWidth: 1880, minHeight: 1880, label: '2 videos' },
+  3: { minWidth: 1200, minHeight: 2000, label: '3 videos' },
 };
 
 const MOBILE_LANDSCAPE_REQUIREMENTS = {
   minWidth: 720,
   minHeight: 560,
-  label: 'mobile-landscape',
+  label: 'mobile videos',
 };
 
 const DIMENSION_REGEX = /-(\d+)x(\d+)-/;
@@ -58,23 +59,28 @@ function validateVideoPoster(video: VideoItem, requirements: LayoutRequirements)
   const ref = video?.poster?.asset?._ref;
 
   if (!ref) {
-    return requireWhen(true, 'Poster image required');
+    return requireWhen(true, 'Add a poster image for this video.');
   }
 
   const dimensions = extractDimensions(ref);
 
   if (!dimensions) {
-    return 'Poster dimensions missing';
+    return 'Check image poster dimensions';
   }
 
   const { width, height } = dimensions;
   const { minWidth, minHeight, label } = requirements;
 
   if (width < minWidth || height < minHeight) {
-    return `Poster must be ≥ ${minWidth}×${minHeight} for ${label} layout`;
+    return `Poster image is ${width} × ${height} px, below the ${minWidth} × ${minHeight} px minimum for ${label}.`;
   }
 
   return true;
+}
+
+// With more than one video, say which one the message is about.
+function labelVideoError(result: string | true, index: number, total: number, noun = 'Video') {
+  return result === true || total < 2 ? result : `${noun} ${index + 1}: ${result}`;
 }
 
 export const videoModule = defineType({
@@ -89,24 +95,30 @@ export const videoModule = defineType({
       title: 'Videos',
       type: 'array',
       description:
-        'Add 1-3 videos. Poster images should be high-resolution (3x display size): 1 video requires 3840 × 2160 px, 2 videos require 1880 × 1880 px each, 3 videos require 1200 × 2000 px each. Videos should be 4K, H.264/H.265, MP4 format.',
+        'Add 1-3 videos. Videos should be high-resolution. Minimum dimensions depend on layout. 1 video requires 3840 × 2160 px, 2 videos require 1880 × 1880 px each, 3 videos require 1200 × 2000 px each. Videos should be 4K, H.264/H.265, MP4 format.',
       of: [{ type: 'videoItem' }],
+      components: { input: ValidationMessagesInput },
       validation: (Rule) =>
-        applyRequired(Rule, true, 'Videos is required')
+        applyRequired(Rule, true, 'Add at least one video.')
           .min(1)
           .max(3)
-          .custom((videos: VideoItem[]) => {
+          .custom((videos: Array<VideoItem & { _key?: string }>) => {
             if (!Array.isArray(videos)) return true;
 
             const requirements = LAYOUT_REQUIREMENTS[videos.length];
             if (!requirements) return true;
 
-            for (const video of videos) {
+            const errors: Array<{ message: string; path?: Array<{ _key: string } | string> }> = [];
+            for (const [index, video] of videos.entries()) {
               const result = validateVideoPoster(video, requirements);
-              if (result !== true) return result;
+              if (result === true) continue;
+              const message = String(labelVideoError(result, index, videos.length));
+              // One message on the list, and one on the poster field itself.
+              if (errors.length === 0) errors.push({ message });
+              if (video._key) errors.push({ message, path: [{ _key: video._key }, 'poster'] });
             }
 
-            return true;
+            return errors.length > 0 ? (errors as any) : true;
           }),
     },
     {
@@ -135,9 +147,11 @@ export const videoModule = defineType({
           }
 
           // Validate each mobile video poster
-          for (const video of mobileVideos) {
+          for (const [index, video] of mobileVideos.entries()) {
             const result = validateVideoPoster(video, MOBILE_LANDSCAPE_REQUIREMENTS);
-            if (result !== true) return result;
+            if (result !== true) {
+              return labelVideoError(result, index, mobileVideos.length, 'Mobile video');
+            }
           }
 
           return true;
